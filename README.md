@@ -51,3 +51,7 @@ Settings are in `%APPDATA%\t3-overlay\settings.json`. The access token in it is 
 - `src/model.rs`: turns T3 Code's data into agents, messages and requests
 - `src/strip.rs`, `src/panel.rs`: the two windows
 - `src/platform.rs`: the Windows-only parts
+
+## License
+
+[MIT](LICENSE)

@@ -3,6 +3,7 @@ name = "t3-overlay"
 version = "0.1.0"
 edition = "2024"
 description = "Always-on-top overlay for managing T3 Code agents while you play"
+license = "MIT"
 
 [lib]
 name = "t3_overlay"
