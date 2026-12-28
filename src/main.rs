@@ -150,6 +150,11 @@ impl App {
 
     fn hide(&mut self) {
         self.panel.settings_open = false;
+        // Closing while a new hotkey is recorded keeps the old one, which was released meanwhile.
+        if std::mem::take(&mut self.panel.recording) && self.hotkey.is_none() {
+            let hotkey = self.settings.lock().unwrap().hotkey.clone();
+            self.register(&hotkey);
+        }
         self.open = false;
         // Give focus back only if the panel had it; otherwise the user has moved on already.
         if let Some(before) = self.before.take().filter(|_| self.panel_focused) {
