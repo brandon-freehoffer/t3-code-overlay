@@ -231,11 +231,24 @@ impl Panel {
         ui.code("t3 pair");
         ui.add_space(6.0);
         ui.label(muted("Pairing link"));
-        let edit = ui.add(
-            TextEdit::singleline(&mut self.link)
-                .hint_text("http://127.0.0.1:3773/pair#token=…")
-                .desired_width(f32::INFINITY),
-        );
+        let edit = ui.horizontal(|ui| {
+            // The button takes its width first; the box fills the rest.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let paste = ui.button("Paste").clicked();
+                let edit = ui.add(
+                    TextEdit::singleline(&mut self.link)
+                        .hint_text("http://127.0.0.1:3773/pair#token=…")
+                        .desired_width(f32::INFINITY),
+                );
+                // eframe's own paste request does nothing in a second window, so read the clipboard here.
+                if paste && let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    self.link = text;
+                }
+                edit
+            })
+            .inner
+        })
+        .inner;
         let busy = view.link == Link::Pairing;
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.add_space(4.0);
