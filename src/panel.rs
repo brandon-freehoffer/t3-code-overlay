@@ -66,7 +66,7 @@ fn resize_edges(ui: &egui::Ui) {
     const CORNER: f32 = 16.0;
     let all = ui.ctx().viewport_rect();
     let (l, t, r, b) = (all.left(), all.top(), all.right(), all.bottom());
-    // Corners come last because they overlap the edges.
+    // Corners come last because they overlap the edges. `DRAG`, unlike `drag()`, keeps them out of Tab order.
     for (name, dir, cursor, from, to) in [
         ("n", Dir::North, Cursor::ResizeVertical, (l, t), (r, t + EDGE)),
         ("s", Dir::South, Cursor::ResizeVertical, (l, b - EDGE), (r, b)),
@@ -78,7 +78,7 @@ fn resize_edges(ui: &egui::Ui) {
         ("se", Dir::SouthEast, Cursor::ResizeNwSe, (r - CORNER, b - CORNER), (r, b)),
     ] {
         let area = egui::Rect::from_min_max(from.into(), to.into());
-        let grip = ui.interact(area, ui.scope_id().with(("resize", name)), egui::Sense::drag()).on_hover_and_drag_cursor(cursor);
+        let grip = ui.interact(area, ui.scope_id().with(("resize", name)), egui::Sense::DRAG).on_hover_and_drag_cursor(cursor);
         if grip.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
         }
