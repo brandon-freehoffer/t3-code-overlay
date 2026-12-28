@@ -101,6 +101,26 @@ fn is_modifier(key: Key) -> bool {
     matches!(key, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight)
 }
 
+/// The key to store for a press. Shift turns 1 into "!", but the shortcut is still for the 1 key.
+fn unshifted(key: Key, physical: Option<Key>) -> Key {
+    use Key::*;
+    let digit = |k: Key| matches!(k, Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9);
+    let shifted = matches!(key, Exclamationmark | Questionmark | Colon | Pipe | Plus | OpenCurlyBracket | CloseCurlyBracket);
+    // Which symbols sit on the number keys depends on the keyboard layout.
+    let symbol = matches!(key, Comma | Minus | Period | Equals | Semicolon | Slash | Quote | Backtick);
+    match physical {
+        Some(physical) if shifted || symbol && digit(physical) => physical,
+        _ => key,
+    }
+}
+
+const CLIPBOARD: &str = "That would stop copy, cut or paste from working in other programs. Try another shortcut.";
+
+/// Ctrl+C and the like. A hotkey takes its keys from every program.
+fn is_clipboard(key: Key, m: Modifiers) -> bool {
+    m.ctrl && !m.alt && (key == Key::Insert || !m.shift && matches!(key, Key::C | Key::X | Key::V))
+}
+
 /// The shortcut being recorded. It counts once a key is let go, because keys pressed together
 /// arrive one by one and in any order.
 #[derive(Default)]
@@ -117,11 +137,14 @@ impl Combo {
         for event in events {
             let (key, pressed, modifiers) = match event {
                 egui::Event::Key { repeat: true, .. } => continue,
-                egui::Event::Key { key, pressed, modifiers, .. } => (*key, *pressed, *modifiers),
-                // Ctrl+C, X and V arrive as these instead of as keys.
-                egui::Event::Copy => (Key::C, true, now),
-                egui::Event::Cut => (Key::X, true, now),
-                egui::Event::Paste(_) | egui::Event::PasteImage(_) => (Key::V, true, now),
+                egui::Event::Key { key, physical_key, pressed, modifiers, .. } => {
+                    (unshifted(*key, *physical_key), *pressed, *modifiers)
+                }
+                // Clipboard shortcuts arrive as these instead of as keys.
+                egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                    *self = Self::default();
+                    return Some(Err(CLIPBOARD));
+                }
                 _ => continue,
             };
             if pressed {
@@ -134,9 +157,14 @@ impl Combo {
                 let Combo { modifiers, crowded, .. } = std::mem::take(self);
                 return Some(if crowded {
                     Err("A shortcut can have only one key besides Ctrl, Alt and Shift.")
+                } else if is_clipboard(key, modifiers) {
+                    Err(CLIPBOARD)
                 } else {
                     hotkey_from(key, modifiers).ok_or("Use Ctrl or Alt with another key, or a function key.")
                 });
+            } else if matches!(key, Key::V | Key::Insert) {
+                // Pasting an empty clipboard sends no press at all, only the key being let go.
+                return Some(Err(CLIPBOARD));
             } else {
                 self.modifiers = now;
             }
@@ -247,6 +275,8 @@ impl Panel {
         // After everything else, so the edges win over what lies beneath them.
         resize_edges(ui);
 
+        // Ctrl with + or - would zoom the panel instead of only being recorded.
+        ui.ctx().options_mut(|o| o.zoom_with_keyboard = !actions.recording);
         let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if escape && self.recording {
             self.recording = false;
@@ -904,6 +934,51 @@ mod tests {
             Some(Err(_))
         ));
         assert_eq!(hotkey_from(Key::ShiftLeft, ctrl), None);
+    }
+
+    #[test]
+    fn shortcuts_keep_the_key_under_a_shifted_symbol() {
+        let both = Modifiers { ctrl: true, shift: true, ..Modifiers::NONE };
+        for (key, physical, want) in [
+            (Key::Exclamationmark, Key::Num1, "Ctrl+Shift+1"),
+            (Key::Questionmark, Key::Slash, "Ctrl+Shift+Slash"),
+            (Key::Plus, Key::Equals, "Ctrl+Shift+Equal"),
+            (Key::OpenCurlyBracket, Key::OpenBracket, "Ctrl+Shift+BracketLeft"),
+            // German keyboards have / on the 7 key.
+            (Key::Slash, Key::Num7, "Ctrl+Shift+7"),
+            // On French ones the A key sits where Q is on others.
+            (Key::A, Key::Q, "Ctrl+Shift+A"),
+            // The number pad without Num Lock.
+            (Key::End, Key::Num1, "Ctrl+Shift+End"),
+        ] {
+            let event = |pressed| egui::Event::Key {
+                key, physical_key: Some(physical), pressed, repeat: false, modifiers: both,
+            };
+            assert_eq!(Combo::default().read(&[event(true), event(false)], both), Some(Ok(want.into())));
+        }
+    }
+
+    #[test]
+    fn hotkeys_leave_the_clipboard_alone() {
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        let event = |key, pressed, modifiers| egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        let refused = |events: &[egui::Event]| Combo::default().read(events, ctrl) == Some(Err(CLIPBOARD));
+        assert!(refused(&[egui::Event::Copy]));
+        assert!(refused(&[egui::Event::Cut]));
+        assert!(refused(&[egui::Event::Paste("text".into())]));
+        // With an empty clipboard.
+        assert!(refused(&[event(Key::ControlLeft, true, ctrl), event(Key::V, false, ctrl)]));
+        // C first, so it arrives as a key.
+        assert!(refused(&[
+            event(Key::C, true, Modifiers::NONE),
+            event(Key::ControlLeft, true, ctrl),
+            event(Key::C, false, ctrl),
+        ]));
+        let shift = Modifiers { shift: true, ..ctrl };
+        assert_eq!(
+            Combo::default().read(&[event(Key::C, true, shift), event(Key::C, false, shift)], shift),
+            Some(Ok("Ctrl+Shift+C".into()))
+        );
     }
 
     #[test]
