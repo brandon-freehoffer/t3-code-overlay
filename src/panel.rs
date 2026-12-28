@@ -11,7 +11,7 @@ use std::{
 use t3_overlay::{
     client::{Client, Cmd, Link, Send, State},
     model::{Agent, Decision, Entry, Phase, Question, Request},
-    settings::{Corner, Settings},
+    settings::{Colors, Corner, Settings, Theme},
 };
 
 /// How long a newly shown request ignores clicks, so one meant for whatever was there before
@@ -51,11 +51,11 @@ pub struct Actions {
 }
 
 fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(theme::MUTED)
+    RichText::new(text).color(theme::colors().muted)
 }
 
 fn primary(text: &str) -> Button<'_> {
-    Button::new(RichText::new(text).color(theme::BG).strong()).fill(theme::AMBER)
+    Button::new(RichText::new(text).color(theme::colors().on_attention).strong()).fill(theme::colors().attention)
 }
 
 fn ago(ms: i64) -> String {
@@ -127,8 +127,8 @@ impl Panel {
         drop(s);
 
         egui::Frame::new()
-            .fill(theme::BG)
-            .stroke(egui::Stroke::new(1.0, theme::LINE))
+            .fill(theme::colors().bg)
+            .stroke(egui::Stroke::new(1.0, theme::colors().line))
             .corner_radius(8)
             .inner_margin(14)
             .show(ui, |ui| {
@@ -137,14 +137,16 @@ impl Panel {
                 ui.add_space(4.0);
                 if let Some(notice) = &view.notice {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(notice).color(theme::RED));
+                        ui.label(RichText::new(notice).color(theme::colors().failed));
                         if ui.small_button("Dismiss").clicked() {
                             client.state().notice = None;
                         }
                     });
                 }
                 if self.settings_open {
-                    self.settings(ui, client, &view, settings, &mut actions);
+                    ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
+                        self.settings(ui, client, &view, settings, &mut actions);
+                    });
                 } else if matches!(view.link, Link::Unpaired | Link::Pairing) {
                     self.pairing(ui, client, &view);
                 } else if view.open.is_some() {
@@ -241,7 +243,7 @@ impl Panel {
             client.send(Cmd::Pair(std::mem::take(&mut self.link)));
         }
         if let Some(why) = &view.pair_error {
-            ui.label(RichText::new(why).color(theme::RED));
+            ui.label(RichText::new(why).color(theme::colors().failed));
         }
         ui.add_space(6.0);
         ui.label(muted("The overlay can read your threads, reply, answer requests and stop agents. It can't open terminals, read files or change T3 Code's settings."));
@@ -250,7 +252,7 @@ impl Panel {
     fn connection_line(ui: &mut egui::Ui, view: &State) {
         match &view.link {
             Link::Offline(why) => {
-                ui.label(RichText::new(why).color(theme::RED));
+                ui.label(RichText::new(why).color(theme::colors().failed));
             }
             Link::Connecting => {
                 ui.label(muted("Connecting to T3 Code…"));
@@ -288,10 +290,10 @@ impl Panel {
                 format!("{}, {}", agent.title, agent.phase.label()),
             )
         });
-        let fill = if response.hovered() || response.has_focus() { theme::HOVER } else { theme::SURFACE };
+        let fill = if response.hovered() || response.has_focus() { theme::colors().hover } else { theme::colors().surface };
         ui.painter().rect_filled(rect, 6, fill);
         if response.has_focus() {
-            ui.painter().rect_stroke(rect, 6, egui::Stroke::new(1.5, theme::BLUE), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, 6, egui::Stroke::new(1.5, theme::colors().working), egui::StrokeKind::Inside);
         }
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 8.0))));
         row.spacing_mut().item_spacing.y = 4.0;
@@ -355,7 +357,7 @@ impl Panel {
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             match (&view.detail, &view.detail_error) {
                 (None, Some(why)) => {
-                    ui.label(RichText::new(why).color(theme::RED));
+                    ui.label(RichText::new(why).color(theme::colors().failed));
                 }
                 (None, None) => {
                     ui.label(muted("Loading…"));
@@ -366,7 +368,7 @@ impl Panel {
                             ui.push_id(i, |ui| self.entry(ui, entry));
                         }
                         if let Some(error) = agent.filter(|a| a.phase == Phase::Failed).and_then(|a| a.error.as_ref()) {
-                            ui.label(RichText::new(error).color(theme::RED));
+                            ui.label(RichText::new(error).color(theme::colors().failed));
                         }
                     });
                 }
@@ -377,7 +379,7 @@ impl Panel {
     fn entry(&mut self, ui: &mut egui::Ui, entry: &Entry) {
         match entry {
             Entry::User(text) => {
-                egui::Frame::new().fill(theme::SURFACE).corner_radius(6).inner_margin(10).show(ui, |ui| {
+                egui::Frame::new().fill(theme::colors().surface).corner_radius(6).inner_margin(10).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(text);
                 });
@@ -392,7 +394,7 @@ impl Panel {
                 ui.add(egui::Label::new(muted(line).small()).truncate());
             }
             Entry::Error(text) => {
-                ui.label(RichText::new(text).color(theme::RED));
+                ui.label(RichText::new(text).color(theme::colors().failed));
             }
         }
         ui.add_space(4.0);
@@ -406,7 +408,7 @@ impl Panel {
         let asked = self.confirm_stop.as_ref().is_some_and(|(t, at)| t == id && at.elapsed() < Duration::from_secs(4));
         if asked {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
-            if ui.button(RichText::new("Stop this agent?").color(theme::RED)).clicked() {
+            if ui.button(RichText::new("Stop this agent?").color(theme::colors().failed)).clicked() {
                 self.confirm_stop = None;
                 client.send(Cmd::Stop { thread: id.into() });
             }
@@ -424,8 +426,8 @@ impl Panel {
         let busy = view.answering.contains(request.id());
         let enabled = armed && !busy && view.link == Link::Connected;
         egui::Frame::new()
-            .fill(theme::SURFACE)
-            .stroke(egui::Stroke::new(1.0, theme::AMBER))
+            .fill(theme::colors().surface)
+            .stroke(egui::Stroke::new(1.0, theme::colors().attention))
             .corner_radius(6)
             .inner_margin(12)
             .show(ui, |ui| {
@@ -451,7 +453,7 @@ impl Panel {
                             ui.label(muted(reason));
                         }
                         for warning in options.iter().filter_map(|o| o.warning.as_ref()) {
-                            ui.label(RichText::new(warning).color(theme::RED));
+                            ui.label(RichText::new(warning).color(theme::colors().failed));
                         }
                         ui.horizontal_wrapped(|ui| {
                             for Decision { decision, label, .. } in options {
@@ -539,7 +541,7 @@ impl Panel {
             client.state().replies.remove(id);
         }
         if let Some(Send::Failed(why)) = delivery {
-            ui.label(RichText::new(why).color(theme::RED));
+            ui.label(RichText::new(why).color(theme::colors().failed));
         }
         let sending = delivery == Some(&Send::Sending);
         let text = self.replies.entry(id.into()).or_default();
@@ -559,6 +561,50 @@ impl Panel {
                 client.send(Cmd::Reply { thread: id.into(), text: text.trim().into() });
             }
         });
+    }
+
+    /// Returns whether anything changed.
+    fn theme(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            for (theme, name) in Theme::ALL {
+                if ui.radio(settings.theme == theme, name).clicked() && settings.theme != theme {
+                    settings.set_theme(theme);
+                    changed = true;
+                }
+            }
+        });
+        if settings.theme != Theme::Custom {
+            return changed;
+        }
+        let colors = settings.custom_colors.get_or_insert_default();
+        egui::Grid::new("colors").num_columns(2).show(ui, |ui| {
+            for (name, color) in [
+                ("Background", &mut colors.background),
+                ("Text", &mut colors.text),
+                ("Needs you, main buttons", &mut colors.attention),
+                ("Working, links", &mut colors.working),
+                ("Finished", &mut colors.finished),
+                ("Failed, errors", &mut colors.failed),
+            ] {
+                let label = ui.label(name);
+                changed |= ui.color_edit_button_srgb(color).labelled_by(label.id).changed();
+                ui.end_row();
+            }
+        });
+        if theme::Palette::new(colors).adjusted {
+            ui.label(muted("Some colors are too close to the background to read, so they are shown with more contrast."));
+        }
+        ui.horizontal(|ui| {
+            ui.label(muted("Reset to"));
+            for (name, preset) in [("Dark colors", Colors::DARK), ("Light colors", Colors::LIGHT)] {
+                if ui.button(name).clicked() {
+                    *colors = preset;
+                    changed = true;
+                }
+            }
+        });
+        changed
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, client: &Client, view: &State, settings: &mut Settings, actions: &mut Actions) {
@@ -598,8 +644,12 @@ impl Panel {
             }
         }
         if let Some(why) = &self.hotkey_error {
-            ui.label(RichText::new(why).color(theme::RED));
+            ui.label(RichText::new(why).color(theme::colors().failed));
         }
+        ui.add_space(10.0);
+
+        ui.label(RichText::new("Theme").strong());
+        actions.settings_changed |= Self::theme(ui, settings);
         ui.add_space(10.0);
 
         ui.label(RichText::new("Status strip").strong());

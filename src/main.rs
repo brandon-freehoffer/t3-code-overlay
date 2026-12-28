@@ -46,6 +46,8 @@ struct App {
     panel_focused: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey: Option<HotKey>,
+    /// Settings changed since they were last written to disk.
+    unsaved: bool,
     /// The finished thread already marked as read, so it is reported once.
     marked_read: Option<(String, i64)>,
     tray: Receiver<platform::TrayAction>,
@@ -61,6 +63,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         let _ = CONTEXT.set(cc.egui_ctx.clone());
         let settings = Settings::load();
+        theme::apply(&cc.egui_ctx, &settings.colors());
         let saved = settings.base_url.clone().zip(settings.token()).map(|(base_url, token)| Credentials { base_url, token });
         let paired = saved.is_some();
         let settings = Arc::new(Mutex::new(settings));
@@ -98,6 +101,7 @@ impl App {
             panel_focused: false,
             hotkeys: GlobalHotKeyManager::new().ok(),
             hotkey: None,
+            unsaved: false,
             marked_read: None,
             tray,
             _tray: platform::tray(sender, wake),
@@ -147,19 +151,32 @@ impl App {
         self.panel_focused = false;
     }
 
-    fn save(&self, settings: &Settings) {
+    /// Puts changed settings to use. `write` puts them on disk.
+    fn keep(&mut self, settings: &Settings) {
         let mut stored = self.settings.lock().unwrap();
         // The connection thread owns the pairing; copy everything else.
         let mut next = stored.clone();
         next.hotkey = settings.hotkey.clone();
         next.strip = settings.strip;
         next.strip_corner = settings.strip_corner;
+        next.theme = settings.theme;
+        next.custom_colors = settings.custom_colors;
         next.panel_pos = settings.panel_pos;
         next.panel_size = settings.panel_size;
         *stored = next;
-        if let Err(e) = stored.save() {
+        self.unsaved = true;
+    }
+
+    fn write(&mut self) {
+        if let Err(e) = self.settings.lock().unwrap().save() {
             eprintln!("Couldn't save settings: {e}");
         }
+        self.unsaved = false;
+    }
+
+    fn save(&mut self, settings: &Settings) {
+        self.keep(settings);
+        self.write();
     }
 
     /// A thread that finishes while its messages are on screen has been read.
@@ -201,11 +218,11 @@ impl App {
             }
         }
         let (client, panel) = (&self.client, &mut self.panel);
-        let (actions, focused, close, rects) = ctx.show_viewport_immediate(panel_id(), builder, |ui, _| {
+        let (actions, focused, close, rects, dragging) = ctx.show_viewport_immediate(panel_id(), builder, |ui, _| {
             let actions = panel.ui(ui, client, &mut settings);
             ui.input(|i| {
                 let v = i.viewport();
-                (actions, v.focused == Some(true), v.close_requested(), (v.outer_rect, v.inner_rect))
+                (actions, v.focused == Some(true), v.close_requested(), (v.outer_rect, v.inner_rect), i.pointer.any_down())
             })
         });
         self.panel_focused = focused;
@@ -244,7 +261,12 @@ impl App {
             self.register(&settings.hotkey.clone());
         }
         if actions.settings_changed {
-            self.save(&settings);
+            self.keep(&settings);
+            ctx.request_repaint();
+        }
+        // Dragging in a color picker changes settings every frame; write once it ends.
+        if self.unsaved && !dragging {
+            self.write();
         }
         if actions.close || close {
             self.save(&settings);
@@ -286,6 +308,7 @@ impl eframe::App for App {
 
         let (strip, corner, hotkey) = {
             let s = self.settings.lock().unwrap();
+            theme::apply(&ctx, &s.colors());
             (s.strip, s.strip_corner, s.hotkey.clone())
         };
         {

@@ -81,24 +81,24 @@ impl Strip {
                 let (needs, failed) = (count(Phase::needs_you), count(|p| p == Phase::Failed));
                 let (working, done) = (count(|p| p == Phase::Working), count(|p| p == Phase::Finished));
                 if needs > 0 {
-                    parts.push((theme::AMBER, format!("{needs} need{} you", if needs == 1 { "s" } else { "" })));
+                    parts.push((theme::colors().attention, format!("{needs} need{} you", if needs == 1 { "s" } else { "" })));
                 }
                 if working > 0 {
-                    parts.push((theme::BLUE, format!("{working} working")));
+                    parts.push((theme::colors().working, format!("{working} working")));
                 }
                 if done > 0 {
-                    parts.push((theme::GREEN, format!("{done} finished")));
+                    parts.push((theme::colors().finished, format!("{done} finished")));
                 }
                 if failed > 0 {
-                    parts.push((theme::RED, format!("{failed} failed")));
+                    parts.push((theme::colors().failed, format!("{failed} failed")));
                 }
                 if parts.is_empty() {
-                    parts.push((theme::MUTED, "No agents working".into()));
+                    parts.push((theme::colors().muted, "No agents working".into()));
                 }
             }
-            Link::Offline(_) => parts.push((theme::RED, "T3 Code offline".into())),
-            Link::Connecting | Link::Pairing => parts.push((theme::MUTED, "Connecting to T3 Code".into())),
-            Link::Unpaired => parts.push((theme::MUTED, format!("Not connected. Press {hotkey}"))),
+            Link::Offline(_) => parts.push((theme::colors().failed, "T3 Code offline".into())),
+            Link::Connecting | Link::Pairing => parts.push((theme::colors().muted, "Connecting to T3 Code".into())),
+            Link::Unpaired => parts.push((theme::colors().muted, format!("Not connected. Press {hotkey}"))),
         }
 
         // The root window drives the whole app, so turning the strip off shrinks it to a clear pixel.
@@ -116,7 +116,7 @@ impl Strip {
 
         let labels: Vec<_> = parts
             .iter()
-            .map(|(color, text)| (*color, painter.layout_no_wrap(text.clone(), font.clone(), theme::TEXT)))
+            .map(|(color, text)| (*color, painter.layout_no_wrap(text.clone(), font.clone(), theme::colors().text)))
             .collect();
         let row = labels.iter().map(|(_, g)| g.size().y).fold(0.0, f32::max);
         let counts_width = labels.iter().map(|(_, g)| g.size().x + 14.0).sum::<f32>()
@@ -126,7 +126,7 @@ impl Strip {
             .notices
             .iter()
             .map(|n| {
-                let mut job = egui::text::LayoutJob::simple_singleline(n.title.clone(), font.clone(), theme::TEXT);
+                let mut job = egui::text::LayoutJob::simple_singleline(n.title.clone(), font.clone(), theme::colors().text);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(300.0);
                 let title = painter.layout_job(job);
                 let line = if n.phase.needs_you() {
@@ -153,8 +153,8 @@ impl Strip {
         painter.rect(
             Rect::from_min_size(origin, size),
             8,
-            theme::BG.gamma_multiply(0.93),
-            egui::Stroke::new(1.0, theme::LINE),
+            theme::colors().bg.gamma_multiply(0.93),
+            egui::Stroke::new(1.0, theme::colors().line),
             egui::StrokeKind::Inside,
         );
         let mut x = origin.x + PAD.x;
@@ -162,15 +162,15 @@ impl Strip {
         for (color, galley) in labels {
             painter.circle_filled(Pos2::new(x + 4.0, y + row / 2.0), 4.0, color);
             let w = galley.size().x;
-            painter.galley(Pos2::new(x + 14.0, y), galley, theme::TEXT);
+            painter.galley(Pos2::new(x + 14.0, y), galley, theme::colors().text);
             x += w + 14.0 + GAP;
         }
         let mut top = y + row + PAD.y;
         for (color, title, line) in notices {
-            painter.hline(origin.x + 1.0..=origin.x + size.x - 1.0, top, egui::Stroke::new(1.0, theme::LINE));
+            painter.hline(origin.x + 1.0..=origin.x + size.x - 1.0, top, egui::Stroke::new(1.0, theme::colors().line));
             let (a, b) = (title.size().y, line.size().y);
             painter.circle_filled(Pos2::new(origin.x + PAD.x + 4.0, top + PAD.y + a / 2.0), 4.0, color);
-            painter.galley(Pos2::new(origin.x + PAD.x + 14.0, top + PAD.y), title, theme::TEXT);
+            painter.galley(Pos2::new(origin.x + PAD.x + 14.0, top + PAD.y), title, theme::colors().text);
             painter.galley(Pos2::new(origin.x + PAD.x + 14.0, top + PAD.y + a + 2.0), line, color);
             top += notice_height(a, b);
         }
