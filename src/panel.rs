@@ -33,7 +33,8 @@ pub struct Panel {
     answers: HashMap<(String, String), Draft>,
     shown_at: HashMap<String, Instant>,
     confirm_stop: Option<(String, Instant)>,
-    recording: bool,
+    pub recording: bool,
+    combo: Combo,
     /// The window is being dragged by its top row.
     moving: bool,
     pub hotkey_error: Option<String>,
@@ -69,11 +70,70 @@ fn ago(ms: i64) -> String {
     }
 }
 
+fn is_modifier(key: Key) -> bool {
+    use Key::*;
+    matches!(key, ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight)
+}
+
+/// The shortcut being recorded. It counts once a key is let go, because keys pressed together
+/// arrive one by one and in any order.
+#[derive(Default)]
+struct Combo {
+    modifiers: Modifiers,
+    key: Option<Key>,
+    /// A second ordinary key was pressed too.
+    crowded: bool,
+}
+
+impl Combo {
+    /// Takes in one frame of input. Returns the finished shortcut, or why it can't be one.
+    fn read(&mut self, events: &[egui::Event], now: Modifiers) -> Option<Result<String, &'static str>> {
+        for event in events {
+            let (key, pressed, modifiers) = match event {
+                egui::Event::Key { repeat: true, .. } => continue,
+                egui::Event::Key { key, pressed, modifiers, .. } => (*key, *pressed, *modifiers),
+                // Ctrl+C, X and V arrive as these instead of as keys.
+                egui::Event::Copy => (Key::C, true, now),
+                egui::Event::Cut => (Key::X, true, now),
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => (Key::V, true, now),
+                _ => continue,
+            };
+            if pressed {
+                self.modifiers |= modifiers;
+                if !is_modifier(key) && key != Key::Escape {
+                    self.crowded |= self.key.is_some_and(|k| k != key);
+                    self.key = Some(key);
+                }
+            } else if let Some(key) = self.key {
+                let Combo { modifiers, crowded, .. } = std::mem::take(self);
+                return Some(if crowded {
+                    Err("A shortcut can have only one key besides Ctrl, Alt and Shift.")
+                } else {
+                    hotkey_from(key, modifiers).ok_or("Use Ctrl or Alt with another key, or a function key.")
+                });
+            } else {
+                self.modifiers = now;
+            }
+        }
+        self.modifiers |= now;
+        None
+    }
+
+    /// What is held so far, to show while recording.
+    fn held(&self) -> Option<String> {
+        let m = self.modifiers;
+        let mut parts: Vec<&str> =
+            [(m.ctrl, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+        parts.extend(self.key.map(|k| k.name()));
+        (!parts.is_empty()).then(|| parts.join("+"))
+    }
+}
+
 /// The hotkey as T3 Overlay stores and shows it, or None for a combination that would get in the way.
 fn hotkey_from(key: Key, m: Modifiers) -> Option<String> {
     let function = matches!(key.name().strip_prefix('F'), Some(n) if n.parse::<u8>().is_ok());
     // Plain keys would be taken from the game.
-    if !(m.ctrl || m.alt) && !function {
+    if is_modifier(key) || !(m.ctrl || m.alt) && !function {
         return None;
     }
     let mut out = String::new();
@@ -678,36 +738,29 @@ impl Panel {
         ui.label(RichText::new("Hotkey").strong());
         ui.horizontal_wrapped(|ui| {
             if self.recording {
-                ui.label("Press the new shortcut, or Esc to cancel.");
+                match self.combo.held() {
+                    Some(held) => ui.label(held),
+                    None => ui.label("Press the new shortcut, or Esc to cancel."),
+                };
             } else {
                 ui.label(&settings.hotkey);
                 if ui.button("Change").clicked() {
                     self.recording = true;
+                    self.combo = Combo::default();
                     self.hotkey_error = None;
                 }
             }
         });
         if self.recording {
-            let pressed = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key { key, pressed: true, modifiers, .. } if *key != Key::Escape => {
-                        Some((*key, *modifiers))
-                    }
-                    _ => None,
-                })
-            });
-            if let Some((key, modifiers)) = pressed {
-                match hotkey_from(key, modifiers) {
-                    Some(hotkey) => {
-                        self.recording = false;
-                        self.hotkey_error = None;
-                        actions.hotkey = Some(hotkey);
-                    }
-                    None => {
-                        self.hotkey_error =
-                            Some("Use Ctrl or Alt with another key, or a function key.".into());
-                    }
+            let done = ui.input(|i| self.combo.read(&i.events, i.modifiers));
+            match done {
+                Some(Ok(hotkey)) => {
+                    self.recording = false;
+                    self.hotkey_error = None;
+                    actions.hotkey = Some(hotkey);
                 }
+                Some(Err(why)) => self.hotkey_error = Some(why.into()),
+                None => {}
             }
         }
         if let Some(why) = &self.hotkey_error {
@@ -781,6 +834,47 @@ mod tests {
             assert_eq!(hotkey_from(key, Modifiers { ctrl: true, ..Modifiers::NONE }).as_deref(), Some(want));
         }
         assert!(t3_overlay::settings::DEFAULT_HOTKEY.parse::<HotKey>().is_ok());
+    }
+
+    #[test]
+    fn records_the_whole_combo_in_any_order() {
+        let (ctrl, shift) = (Modifiers { ctrl: true, ..Modifiers::NONE }, Modifiers { shift: true, ..Modifiers::NONE });
+        let both = ctrl | shift;
+        let event = |key, pressed, modifiers| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        let record = |steps: &[(Key, bool, Modifiers)]| {
+            let mut combo = Combo::default();
+            // `modifiers` is what is held after the step; the event itself can still carry the old ones.
+            let mut before = Modifiers::NONE;
+            steps.iter().find_map(|(key, pressed, after)| {
+                combo.read(&[event(*key, *pressed, std::mem::replace(&mut before, *after))], *after)
+            })
+        };
+        let ok = |s: &str| Some(Ok(s.to_string()));
+        assert_eq!(
+            record(&[(Key::ControlLeft, true, ctrl), (Key::ShiftLeft, true, both), (Key::K, true, both), (Key::K, false, both)]),
+            ok("Ctrl+Shift+K")
+        );
+        // All at once, with the function key first.
+        assert_eq!(
+            record(&[(Key::F9, true, Modifiers::NONE), (Key::ControlLeft, true, ctrl), (Key::ControlLeft, false, Modifiers::NONE)]),
+            ok("Ctrl+F9")
+        );
+        // A modifier pressed and let go before doesn't count.
+        assert_eq!(
+            record(&[
+                (Key::ShiftLeft, true, shift),
+                (Key::ShiftLeft, false, Modifiers::NONE),
+                (Key::F9, true, Modifiers::NONE),
+                (Key::F9, false, Modifiers::NONE),
+            ]),
+            ok("F9")
+        );
+        assert_eq!(record(&[(Key::ControlLeft, true, ctrl), (Key::ShiftLeft, true, both), (Key::ShiftLeft, false, ctrl)]), None);
+        assert!(matches!(
+            record(&[(Key::ControlLeft, true, ctrl), (Key::K, true, ctrl), (Key::L, true, ctrl), (Key::K, false, ctrl)]),
+            Some(Err(_))
+        ));
+        assert_eq!(hotkey_from(Key::ShiftLeft, ctrl), None);
     }
 
     #[test]
