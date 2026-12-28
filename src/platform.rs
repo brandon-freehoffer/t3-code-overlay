@@ -1,0 +1,166 @@
+//! The few things that need Windows itself. The overlay only ever asks Windows which window
+//! was in front, to hand focus back; it never reads another program or sends it input.
+#[cfg(windows)]
+mod imp {
+    use std::sync::mpsc::Sender;
+    use tray_icon::{
+        Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        menu::{Menu, MenuEvent, MenuItem},
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM},
+        System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject},
+        UI::WindowsAndMessaging::{
+            EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW, IsWindow, LWA_ALPHA,
+            SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        },
+    };
+
+    /// Makes the strip a proper overlay window: clicks fall through it, it never takes focus,
+    /// and Alt+Tab skips it. Windows shows a layered window only once its opacity is set.
+    pub fn keep_strip_passive(frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = frame.window_handle() else { return };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        let hwnd = handle.hwnd.get() as HWND;
+        let wanted = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+        // SAFETY: `hwnd` is this process's own live window, used on the thread that owns it.
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if style & wanted != wanted {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | wanted);
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+    }
+
+    pub struct Focus(HWND);
+
+    pub fn remember_focus() -> Focus {
+        // SAFETY: no arguments; may return null.
+        Focus(unsafe { GetForegroundWindow() })
+    }
+
+    pub fn restore_focus(focus: Focus) {
+        // SAFETY: the handle is checked, and a stale one is only ignored.
+        unsafe {
+            if !focus.0.is_null() && IsWindow(focus.0) != 0 {
+                SetForegroundWindow(focus.0);
+            }
+        }
+    }
+
+    /// Puts the panel in front. True once it is there.
+    ///
+    /// egui's own Focus command is off limits: on Windows it taps Alt through SendInput first,
+    /// and that key press would reach the game. Windows lets the program whose hotkey was just
+    /// pressed come forward without it.
+    pub fn bring_forward(title: &str) -> bool {
+        struct Search {
+            title: Vec<u16>,
+            found: HWND,
+        }
+        unsafe extern "system" fn check(hwnd: HWND, search: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: `search` is the pointer passed below, alive for the whole call.
+            let search = unsafe { &mut *(search as *mut Search) };
+            let mut text = [0u16; 64];
+            let len = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+            if text[..len.max(0) as usize] == search.title[..] {
+                search.found = hwnd;
+                return 0;
+            }
+            1
+        }
+        let mut search = Search { title: title.encode_utf16().collect(), found: std::ptr::null_mut() };
+        // SAFETY: only this thread's own windows are visited, and `search` outlives the call.
+        unsafe {
+            EnumThreadWindows(GetCurrentThreadId(), Some(check), &mut search as *mut Search as LPARAM);
+            if search.found.is_null() {
+                return false;
+            }
+            SetForegroundWindow(search.found);
+            GetForegroundWindow() == search.found
+        }
+    }
+
+    /// False when another copy runs already; that copy is then told to show its panel.
+    pub fn first_instance(wake: impl Fn() + Send + 'static) -> bool {
+        let name: Vec<u16> = "Local\\t3-overlay-show\0".encode_utf16().collect();
+        // SAFETY: `name` is NUL-terminated and the handle lives as long as the process.
+        unsafe {
+            let event = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+            if event.is_null() {
+                return true;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                SetEvent(event);
+                return false;
+            }
+            let event = event as usize;
+            std::thread::spawn(move || {
+                while WaitForSingleObject(event as _, INFINITE) == 0 {
+                    wake();
+                }
+            });
+        }
+        true
+    }
+
+    pub struct Tray(#[allow(dead_code)] TrayIcon);
+
+    pub fn tray(actions: Sender<super::TrayAction>, wake: impl Fn() + Send + Sync + Clone + 'static) -> Option<Tray> {
+        let menu = Menu::new();
+        let open = MenuItem::new("Open T3 Overlay", true, None);
+        let quit = MenuItem::new("Quit", true, None);
+        menu.append_items(&[&open, &quit]).ok()?;
+        let icon = crate::theme::icon();
+        let tray = TrayIconBuilder::new()
+            .with_tooltip("T3 Overlay")
+            .with_icon(Icon::from_rgba(icon.rgba, icon.width, icon.height).ok()?)
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .build()
+            .ok()?;
+        let (quit_id, sender, wake2) = (quit.id().clone(), actions.clone(), wake.clone());
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+            let action = if e.id == quit_id { super::TrayAction::Quit } else { super::TrayAction::Open };
+            let _ = sender.send(action);
+            wake2();
+        })));
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: tray_icon::MouseButtonState::Up, .. } = e {
+                let _ = actions.send(super::TrayAction::Open);
+                wake();
+            }
+        }));
+        Some(Tray(tray))
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use std::sync::mpsc::Sender;
+    pub struct Focus;
+    pub fn remember_focus() -> Focus {
+        Focus
+    }
+    pub fn restore_focus(_: Focus) {}
+    pub fn keep_strip_passive(_: &eframe::Frame) {}
+    pub fn first_instance(_: impl Fn() + Send + 'static) -> bool {
+        true
+    }
+    pub struct Tray;
+    pub fn tray(_: Sender<TrayAction>, _: impl Fn() + Send + Sync + Clone + 'static) -> Option<Tray> {
+        None
+    }
+    use super::TrayAction;
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum TrayAction {
+    Open,
+    Quit,
+}
+
+pub use imp::*;
