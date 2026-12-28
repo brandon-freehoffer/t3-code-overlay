@@ -30,7 +30,7 @@ The first build takes a few minutes. It creates `target\release\t3-overlay.exe`,
 | Esc | Close the panel and go back to the game |
 | Enter / Shift+Enter | Send a reply / add a line |
 
-The strip in the corner shows counts, and a short notice when an agent finishes, fails or needs you. Clicks go through it. Move it or turn it off in Settings. The tray icon also opens the panel and quits the app.
+The strip in the corner shows counts, and a short notice when an agent finishes, fails or needs you. Clicks go through it. While Settings is open you can drag it anywhere, and it stays there. Settings can also put it in a corner or turn it off. The tray icon also opens the panel and quits the app.
 
 New requests ignore clicks for half a second, so a click meant for something else can't approve them.
 

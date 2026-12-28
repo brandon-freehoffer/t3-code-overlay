@@ -8,10 +8,10 @@ mod imp {
         menu::{Menu, MenuEvent, MenuItem},
     };
     use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM},
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT},
         System::Threading::{CreateEventW, GetCurrentThreadId, INFINITE, SetEvent, WaitForSingleObject},
         UI::WindowsAndMessaging::{
-            EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW, IsWindow, LWA_ALPHA,
+            EnumThreadWindows, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowTextW, IsWindow, LWA_ALPHA,
             SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
@@ -19,20 +19,30 @@ mod imp {
 
     /// Makes the strip a proper overlay window: clicks fall through it, it never takes focus,
     /// and Alt+Tab skips it. Windows shows a layered window only once its opacity is set.
-    pub fn keep_strip_passive(frame: &eframe::Frame) {
+    /// While `movable`, it takes the mouse so it can be dragged, but still never takes focus.
+    pub fn style_strip(frame: &eframe::Frame, movable: bool) {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let Ok(handle) = frame.window_handle() else { return };
         let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
         let hwnd = handle.hwnd.get() as HWND;
-        let wanted = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
+        let through = WS_EX_TRANSPARENT as isize;
+        let always = (WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
         // SAFETY: `hwnd` is this process's own live window, used on the thread that owns it.
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if style & wanted != wanted {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | wanted);
+            let wanted = if movable { (style | always) & !through } else { style | always | through };
+            if style != wanted {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             }
         }
+    }
+
+    /// The mouse position in screen pixels.
+    pub fn cursor() -> Option<[f32; 2]> {
+        let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: `at` outlives the call.
+        (unsafe { GetCursorPos(&mut at) } != 0).then_some([at.x as f32, at.y as f32])
     }
 
     pub struct Focus(HWND);
@@ -146,7 +156,12 @@ mod imp {
         Focus
     }
     pub fn restore_focus(_: Focus) {}
-    pub fn keep_strip_passive(_: &eframe::Frame) {}
+    pub fn style_strip(frame: &eframe::Frame, movable: bool) {
+        let _ = (frame, movable);
+    }
+    pub fn cursor() -> Option<[f32; 2]> {
+        None
+    }
     pub fn first_instance(_: impl Fn() + Send + 'static) -> bool {
         true
     }

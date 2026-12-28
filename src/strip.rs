@@ -1,6 +1,6 @@
 //! The small always-visible strip: counts, and a short notice when an agent changes state.
 //! Clicks pass through it to the game.
-use crate::theme;
+use crate::{platform, theme};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Vec2};
 use std::{
     collections::HashMap,
@@ -9,7 +9,7 @@ use std::{
 use t3_overlay::{
     client::{Link, State},
     model::{Agent, Phase},
-    settings::Corner,
+    settings::{Corner, Spot},
 };
 
 const SHOW_FOR: Duration = Duration::from_secs(8);
@@ -27,6 +27,24 @@ pub struct Strip {
     seen: Option<HashMap<String, Phase>>,
     notices: Vec<Notice>,
     placed: Option<(Pos2, Vec2)>,
+    drag: Option<Drag>,
+    movable: bool,
+}
+
+/// Both in screen pixels, from when the strip was picked up.
+struct Drag {
+    cursor: Vec2,
+    strip: Vec2,
+}
+
+/// How to show the strip.
+pub struct Look<'a> {
+    pub enabled: bool,
+    pub corner: Corner,
+    pub spot: Option<Spot>,
+    /// The user may drag it now, instead of clicks falling through.
+    pub movable: bool,
+    pub hotkey: &'a str,
 }
 
 fn announces(before: Option<Phase>, now: Phase) -> bool {
@@ -66,7 +84,9 @@ impl Strip {
         self.notices.truncate(3);
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, state: &State, enabled: bool, corner: Corner, hotkey: &str) {
+    /// Returns the new place when the user has just dropped the strip somewhere.
+    pub fn ui(&mut self, ui: &mut egui::Ui, state: &State, look: &Look) -> Option<Spot> {
+        let hotkey = look.hotkey;
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         self.notices.retain(|n| n.until > now);
@@ -112,11 +132,47 @@ impl Strip {
         }
 
         // The root window drives the whole app, so turning the strip off shrinks it to a clear pixel.
-        let size = if enabled { self.paint(ui, &parts, hotkey) } else { Vec2::splat(1.0) };
-        self.place(&ctx, size, corner);
+        let size = if look.enabled { self.paint(ui, &parts, look) } else { Vec2::splat(1.0) };
+        if self.movable != look.movable {
+            self.movable = look.movable;
+            self.drag = None;
+            // On Windows `platform::style_strip` does this.
+            #[cfg(not(windows))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(!look.movable));
+        }
+        let dropped = if look.movable { self.drag(ui, size) } else { None };
+        if self.drag.is_none() && dropped.is_none() {
+            self.place(&ctx, size, look);
+        }
+        dropped
     }
 
-    fn paint(&mut self, ui: &mut egui::Ui, parts: &[(Color32, String)], hotkey: &str) -> Vec2 {
+    fn drag(&mut self, ui: &mut egui::Ui, size: Vec2) -> Option<Spot> {
+        let ctx = ui.ctx().clone();
+        let area = Rect::from_min_size(ui.max_rect().min, size);
+        let grip = ui.interact(area, ui.scope_id().with("move"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+        let scale = ctx.pixels_per_point();
+        let window = ctx.input(|i| i.viewport().outer_rect)?.min.to_vec2() * scale;
+        // Measured on the screen, not in the window, because the window moves along.
+        let cursor = platform::cursor()
+            .map(Vec2::from)
+            .or_else(|| Some(window + ctx.pointer_latest_pos()?.to_vec2() * scale))?;
+        if grip.drag_started() {
+            self.drag = Some(Drag { cursor, strip: window });
+        }
+        let drag = self.drag.as_ref()?;
+        let to = drag.strip + cursor - drag.cursor;
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition((to / scale).to_pos2()));
+        if grip.dragged() {
+            return None;
+        }
+        self.drag = None;
+        let screen = ctx.input(|i| i.viewport().monitor_size)? * scale;
+        Some(Spot::new(to.into(), (size * scale).into(), screen.into()))
+    }
+
+    fn paint(&mut self, ui: &mut egui::Ui, parts: &[(Color32, String)], look: &Look) -> Vec2 {
+        let hotkey = look.hotkey;
         const PAD: Vec2 = Vec2::new(12.0, 7.0);
         const GAP: f32 = 14.0;
         let origin = ui.max_rect().min;
@@ -164,7 +220,7 @@ impl Strip {
             Rect::from_min_size(origin, size),
             8,
             theme::colors().bg.gamma_multiply(0.93),
-            egui::Stroke::new(1.0, theme::colors().line),
+            egui::Stroke::new(1.0, if look.movable { theme::colors().attention } else { theme::colors().line }),
             egui::StrokeKind::Inside,
         );
         let mut x = origin.x + PAD.x;
@@ -187,7 +243,8 @@ impl Strip {
         size
     }
 
-    fn place(&mut self, ctx: &egui::Context, size: Vec2, corner: Corner) {
+    fn place(&mut self, ctx: &egui::Context, size: Vec2, look: &Look) {
+        let corner = look.corner;
         let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else { return };
         let x = match corner {
             Corner::TopLeft | Corner::BottomLeft => MARGIN,
@@ -198,7 +255,14 @@ impl Strip {
             Corner::BottomLeft | Corner::BottomRight => screen.y - size.y - 56.0,
             _ => MARGIN,
         };
-        let target = (Pos2::new(x.round(), y.round()), size);
+        let at = match look.spot {
+            Some(spot) => {
+                let scale = ctx.pixels_per_point();
+                (Vec2::from(spot.min((size * scale).into())) / scale).to_pos2()
+            }
+            None => Pos2::new(x.round(), y.round()),
+        };
+        let target = (at, size);
         if self.placed != Some(target) {
             self.placed = Some(target);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));

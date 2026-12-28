@@ -722,15 +722,21 @@ impl Panel {
         ui.label(RichText::new("Status strip").strong());
         actions.settings_changed |= ui.checkbox(&mut settings.strip, "Show it over the game").changed();
         if settings.strip {
-            egui::ComboBox::from_id_salt("corner")
-                .selected_text(Corner::ALL.iter().find(|(c, _)| *c == settings.strip_corner).map_or("", |(_, n)| n))
+            let current = |c| settings.strip_spot.is_none() && c == settings.strip_corner;
+            let shown = Corner::ALL.iter().find(|(c, _)| current(*c)).map_or("Where you put it", |(_, n)| n);
+            let picked = egui::ComboBox::from_id_salt("corner")
+                .selected_text(shown)
                 .show_ui(ui, |ui| {
-                    for (corner, name) in Corner::ALL {
-                        actions.settings_changed |=
-                            ui.selectable_value(&mut settings.strip_corner, corner, name).changed();
-                    }
-                });
-            ui.label(muted("Clicks go through it to the game."));
+                    Corner::ALL.into_iter().filter(|(c, name)| ui.selectable_label(current(*c), *name).clicked()).last()
+                })
+                .inner
+                .flatten();
+            if let Some((corner, _)) = picked {
+                settings.strip_corner = corner;
+                settings.strip_spot = None;
+                actions.settings_changed = true;
+            }
+            ui.label(muted("Drag the strip to move it while Settings is open. Otherwise clicks go through it to the game."));
         }
         ui.add_space(10.0);
 

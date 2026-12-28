@@ -23,6 +23,33 @@ impl Corner {
     ];
 }
 
+/// Where the user dragged the strip to, in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub point: [f32; 2],
+    /// Which part of the strip `point` is: 0 is its left or top edge, 0.5 the middle, 1 its right
+    /// or bottom edge. The strip changes size, and has to grow away from the side it sits on.
+    pub anchor: [f32; 2],
+}
+
+impl Spot {
+    pub fn new(min: [f32; 2], size: [f32; 2], screen: [f32; 2]) -> Self {
+        let middle = |i: usize| (min[i] + size[i] / 2.0).rem_euclid(screen[i]) / screen[i];
+        let across = match middle(0) {
+            ..0.34 => 0.0,
+            0.34..0.66 => 0.5,
+            _ => 1.0,
+        };
+        let anchor = [across, if middle(1) < 0.5 { 0.0 } else { 1.0 }];
+        Self { point: [min[0] + anchor[0] * size[0], min[1] + anchor[1] * size[1]], anchor }
+    }
+
+    /// The top left corner of a strip this big.
+    pub fn min(&self, size: [f32; 2]) -> [f32; 2] {
+        [self.point[0] - self.anchor[0] * size[0], self.point[1] - self.anchor[1] * size[1]]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Theme {
@@ -83,6 +110,8 @@ pub struct Settings {
     pub hotkey: String,
     pub strip: bool,
     pub strip_corner: Corner,
+    /// Set once the strip is dragged; picking a corner clears it.
+    pub strip_spot: Option<Spot>,
     pub theme: Theme,
     /// Kept while another theme is in use. None until Custom is first picked.
     pub custom_colors: Option<Colors>,
@@ -98,6 +127,7 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.into(),
             strip: true,
             strip_corner: Corner::default(),
+            strip_spot: None,
             theme: Theme::default(),
             custom_colors: None,
             panel_pos: None,
@@ -234,6 +264,19 @@ mod tests {
         let sparse: Settings = serde_json::from_str(r#"{"strip":false,"later":1}"#).unwrap();
         assert!(!sparse.strip && sparse.hotkey == DEFAULT_HOTKEY);
         assert_eq!(sparse.colors(), Colors::DARK);
+    }
+
+    #[test]
+    fn a_dragged_strip_grows_away_from_its_side() {
+        let screen = [1920.0, 1080.0];
+        let right = Spot::new([1700.0, 20.0], [200.0, 30.0], screen);
+        assert_eq!(right.min([200.0, 30.0]), [1700.0, 20.0]);
+        assert_eq!(right.min([300.0, 80.0]), [1600.0, 20.0]);
+        let bottom_left = Spot::new([10.0, 1000.0], [200.0, 30.0], screen);
+        assert_eq!(bottom_left.min([300.0, 80.0]), [10.0, 950.0]);
+        // On a second screen to the left, positions are negative.
+        let other = Spot::new([-220.0, 20.0], [200.0, 30.0], screen);
+        assert_eq!(other.min([300.0, 30.0]), [-320.0, 20.0]);
     }
 
     #[test]

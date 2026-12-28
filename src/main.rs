@@ -162,6 +162,7 @@ impl App {
         next.hotkey = settings.hotkey.clone();
         next.strip = settings.strip;
         next.strip_corner = settings.strip_corner;
+        next.strip_spot = settings.strip_spot;
         next.theme = settings.theme;
         next.custom_colors = settings.custom_colors;
         next.panel_pos = settings.panel_pos;
@@ -293,7 +294,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        platform::keep_strip_passive(frame);
         let ctx = ui.ctx().clone();
         while let Ok(action) = self.tray.try_recv() {
             match action {
@@ -309,16 +309,22 @@ impl eframe::App for App {
             if self.open && self.panel_focused { self.hide() } else { self.show() }
         }
 
-        let (strip, corner, hotkey) = {
+        let (strip, corner, spot, hotkey) = {
             let s = self.settings.lock().unwrap();
             theme::apply(&ctx, &s.colors());
-            (s.strip, s.strip_corner, s.hotkey.clone())
+            (s.strip, s.strip_corner, s.strip_spot, s.hotkey.clone())
         };
-        {
+        let movable = strip && self.open && self.panel.settings_open;
+        platform::style_strip(frame, movable);
+        let dropped = {
             let state = self.client.state();
             let watching = state.open.as_deref().filter(|_| self.open && self.panel_focused);
             self.strip.observe(&state, watching);
-            self.strip.ui(ui, &state, strip, corner, &hotkey);
+            self.strip.ui(ui, &state, &strip::Look { enabled: strip, corner, spot, movable, hotkey: &hotkey })
+        };
+        if dropped.is_some() {
+            self.settings.lock().unwrap().strip_spot = dropped;
+            self.write();
         }
         if self.open {
             if self.panel_focused {
