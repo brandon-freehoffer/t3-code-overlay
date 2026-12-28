@@ -40,6 +40,8 @@ struct App {
     open: bool,
     /// Place the panel window on its next frame, because it is just being created.
     place_panel: bool,
+    /// Bring the panel back within its screen once its window exists.
+    fit_panel: bool,
     /// Frames left to try to bring the panel to the front.
     focus_tries: u8,
     before: Option<platform::Focus>,
@@ -96,6 +98,7 @@ impl App {
             panel: Default::default(),
             open: false,
             place_panel: false,
+            fit_panel: false,
             focus_tries: 0,
             before: None,
             panel_focused: false,
@@ -140,6 +143,7 @@ impl App {
             self.client.send(Cmd::RefreshLimits);
         }
         self.place_panel |= !self.open;
+        self.fit_panel |= !self.open;
         self.open = true;
         self.focus_tries = 10;
     }
@@ -230,6 +234,10 @@ impl App {
             })
         });
         self.panel_focused = focused;
+        // The screen may have become smaller since the size and place were saved.
+        if self.fit_panel {
+            self.fit_panel = !platform::fit_to_screen(PANEL_TITLE);
+        }
         if self.focus_tries > 0 {
             #[cfg(windows)]
             let done = platform::bring_forward(PANEL_TITLE);
@@ -245,6 +253,9 @@ impl App {
         if let (Some(outer), Some(inner)) = rects {
             settings.panel_pos = Some(outer.min.into());
             settings.panel_size = inner.size().into();
+            // Written with the next save, or when the app closes.
+            let mut stored = self.settings.lock().unwrap();
+            (stored.panel_pos, stored.panel_size) = (settings.panel_pos, settings.panel_size);
         }
         if let Some(hotkey) = &actions.hotkey {
             let old = settings.hotkey.clone();
@@ -287,6 +298,10 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.write();
     }
 
     fn persist_egui_memory(&self) -> bool {

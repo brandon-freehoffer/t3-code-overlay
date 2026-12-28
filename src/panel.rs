@@ -59,6 +59,32 @@ fn primary(text: &str) -> Button<'_> {
     Button::new(RichText::new(text).color(theme::colors().on_attention).strong()).fill(theme::colors().attention)
 }
 
+/// The window has no frame, so its own edges and corners resize it.
+fn resize_edges(ui: &egui::Ui) {
+    use egui::{CursorIcon as Cursor, ResizeDirection as Dir};
+    const EDGE: f32 = 6.0;
+    const CORNER: f32 = 16.0;
+    let all = ui.ctx().viewport_rect();
+    let (l, t, r, b) = (all.left(), all.top(), all.right(), all.bottom());
+    // Corners come last because they overlap the edges. `DRAG`, unlike `drag()`, keeps them out of Tab order.
+    for (name, dir, cursor, from, to) in [
+        ("n", Dir::North, Cursor::ResizeVertical, (l, t), (r, t + EDGE)),
+        ("s", Dir::South, Cursor::ResizeVertical, (l, b - EDGE), (r, b)),
+        ("w", Dir::West, Cursor::ResizeHorizontal, (l, t), (l + EDGE, b)),
+        ("e", Dir::East, Cursor::ResizeHorizontal, (r - EDGE, t), (r, b)),
+        ("nw", Dir::NorthWest, Cursor::ResizeNwSe, (l, t), (l + CORNER, t + CORNER)),
+        ("ne", Dir::NorthEast, Cursor::ResizeNeSw, (r - CORNER, t), (r, t + CORNER)),
+        ("sw", Dir::SouthWest, Cursor::ResizeNeSw, (l, b - CORNER), (l + CORNER, b)),
+        ("se", Dir::SouthEast, Cursor::ResizeNwSe, (r - CORNER, b - CORNER), (r, b)),
+    ] {
+        let area = egui::Rect::from_min_max(from.into(), to.into());
+        let grip = ui.interact(area, ui.scope_id().with(("resize", name)), egui::Sense::DRAG).on_hover_and_drag_cursor(cursor);
+        if grip.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+}
+
 fn ago(ms: i64) -> String {
     let secs = (jiff::Timestamp::now().as_millisecond() - ms).max(0) / 1000;
     match secs {
@@ -157,6 +183,9 @@ impl Panel {
                     self.list(ui, client, &view);
                 }
             });
+
+        // After everything else, so the edges win over what lies beneath them.
+        resize_edges(ui);
 
         let escape = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if escape && self.recording {
