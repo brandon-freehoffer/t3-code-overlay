@@ -48,6 +48,8 @@ struct App {
     panel_focused: bool,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey: Option<HotKey>,
+    /// The hotkey is let go while a new one is recorded, and has to be taken back after.
+    hotkey_released: bool,
     /// Settings changed since they were last written to disk.
     unsaved: bool,
     /// The finished thread already marked as read, so it is reported once.
@@ -104,6 +106,7 @@ impl App {
             panel_focused: false,
             hotkeys: GlobalHotKeyManager::new().ok(),
             hotkey: None,
+            hotkey_released: false,
             unsaved: false,
             marked_read: None,
             tray,
@@ -150,8 +153,9 @@ impl App {
 
     fn hide(&mut self) {
         self.panel.settings_open = false;
-        // Closing while a new hotkey is recorded keeps the old one, which was released meanwhile.
-        if std::mem::take(&mut self.panel.recording) && self.hotkey.is_none() {
+        // Closing while a new hotkey is recorded keeps the old one.
+        self.panel.recording = false;
+        if std::mem::take(&mut self.hotkey_released) {
             let hotkey = self.settings.lock().unwrap().hotkey.clone();
             self.register(&hotkey);
         }
@@ -263,6 +267,7 @@ impl App {
             (stored.panel_pos, stored.panel_size) = (settings.panel_pos, settings.panel_size);
         }
         if let Some(hotkey) = &actions.hotkey {
+            self.hotkey_released = false;
             let old = settings.hotkey.clone();
             if self.register(hotkey) {
                 settings.hotkey = hotkey.clone();
@@ -273,10 +278,11 @@ impl App {
             }
             self.save(&settings);
         } else if actions.recording {
+            self.hotkey_released = true;
             if let (Some(manager), Some(old)) = (&self.hotkeys, self.hotkey.take()) {
                 let _ = manager.unregister(old);
             }
-        } else if self.hotkey.is_none() && self.panel.hotkey_error.is_none() {
+        } else if std::mem::take(&mut self.hotkey_released) {
             // Recording was cancelled.
             self.register(&settings.hotkey.clone());
         }
