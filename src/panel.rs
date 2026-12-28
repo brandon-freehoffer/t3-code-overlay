@@ -33,6 +33,8 @@ pub struct Panel {
     shown_at: HashMap<String, Instant>,
     confirm_stop: Option<(String, Instant)>,
     recording: bool,
+    /// The window is being dragged by its top row.
+    moving: bool,
     pub hotkey_error: Option<String>,
     markdown: CommonMarkCache,
 }
@@ -173,9 +175,14 @@ impl Panel {
     fn header(&mut self, ui: &mut egui::Ui, client: &Client, view: &State, actions: &mut Actions) {
         // The window has no title bar, so its top row moves it. Added first, so buttons sit on top.
         let bar = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 30.0));
-        if ui.interact(bar, ui.scope_id().with("drag"), egui::Sense::drag()).drag_started() {
+        // A press on a button also starts a drag of the row behind it, so wait until the pointer moves:
+        // handing the window over sooner would swallow the click.
+        let held = ui.interact(bar, ui.scope_id().with("drag"), egui::Sense::drag()).dragged();
+        let moving = held && ui.input(|i| i.pointer.is_decidedly_dragging());
+        if moving && !self.moving {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
+        self.moving = moving;
         ui.horizontal(|ui| {
             let agent = view.open.as_ref().and_then(|id| view.agents.iter().find(|a| &a.id == id));
             if self.settings_open || view.open.is_some() {
