@@ -136,6 +136,9 @@ impl App {
         if !self.panel_focused {
             self.before = Some(platform::remember_focus());
         }
+        if !self.open {
+            self.client.send(Cmd::RefreshLimits);
+        }
         self.place_panel |= !self.open;
         self.open = true;
         self.focus_tries = 10;

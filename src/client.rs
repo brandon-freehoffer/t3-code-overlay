@@ -1,6 +1,7 @@
 //! Talks to a T3 Code server: pairs with a one-time code, keeps one WebSocket open for the
 //! thread list and commands, and reads the open thread over HTTP.
 use crate::{
+    limits::{self, Limits},
     model::{self, Agent, Detail, Shell},
     pairing,
 };
@@ -22,6 +23,8 @@ const PROTOCOL: &str = "2";
 const SCOPES: &str = "orchestration:read orchestration:operate";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+/// Opening the panel asks T3 Code to read the plan limits again, at most this often.
+const LIMITS_AGE: Duration = Duration::from_secs(60);
 const SILENCE_LIMIT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -58,6 +61,7 @@ pub struct State {
     pub answering: HashSet<String>,
     pub stopping: HashSet<String>,
     pub notice: Option<String>,
+    pub limits: Vec<limits::Account>,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +73,7 @@ pub enum Cmd {
     Approve { thread: String, request: String, decision: String },
     Answer { thread: String, request: String, answers: Value },
     Stop { thread: String },
+    RefreshLimits,
 }
 
 #[derive(Debug, Clone)]
@@ -142,7 +147,7 @@ impl Client {
             Cmd::Stop { thread } => {
                 s.stopping.insert(thread.clone());
             }
-            Cmd::Unpair => {}
+            Cmd::Unpair | Cmd::RefreshLimits => {}
         }
         drop(s);
         let _ = self.commands.send(cmd);
@@ -320,7 +325,7 @@ impl Worker {
                 s.stopping.remove(thread);
                 s.notice = Some(why.into());
             }
-            Cmd::Pair(_) | Cmd::Unpair | Cmd::Open(_) => {}
+            Cmd::Pair(_) | Cmd::Unpair | Cmd::Open(_) | Cmd::RefreshLimits => {}
         });
     }
 
@@ -372,6 +377,13 @@ impl Worker {
         if out.send(request(&shell_id, "orchestration.subscribeShell", json!({}))).await.is_err() {
             return End::Retry(unreachable(&creds.base_url));
         }
+        // Provider status carries the plan limits. The agents work without it, so a failure is ignored.
+        next_id += 1;
+        let config_id = next_id.to_string();
+        let options = json!({"omitKeybindings":true,"usageLimitSources":true,"workspaceSnapshotsOnDemand":true,"providerCatalogsOnDemand":true});
+        let _ = out.send(request(&config_id, "subscribeServerConfig", options)).await;
+        let mut limits = Limits::default();
+        let mut limits_asked: Option<Instant> = None;
 
         let mut shell = Shell::default();
         let mut pending: HashMap<String, Pending> = HashMap::new();
@@ -409,6 +421,16 @@ impl Worker {
                             Some("Chunk") => {
                                 let ack = json!({"_tag":"Ack","requestId":id}).to_string();
                                 let _ = out.send(Message::text(ack)).await;
+                                if id == config_id {
+                                    let mut changed = false;
+                                    for event in message["values"].as_array().into_iter().flatten() {
+                                        changed |= limits.apply(event);
+                                    }
+                                    if changed {
+                                        let accounts = limits.accounts();
+                                        self.update(|s| s.limits = accounts);
+                                    }
+                                }
                                 if id != shell_id { continue }
                                 for item in message["values"].as_array().into_iter().flatten() {
                                     shell.apply(item);
@@ -453,6 +475,15 @@ impl Worker {
                         Some(Cmd::Pair(link)) => {
                             let next = self.pair(link).await.or_else(|| Some(creds.clone()));
                             end = Some(End::Switch(next));
+                            continue
+                        }
+                        Some(Cmd::RefreshLimits) => {
+                            if limits_asked.is_none_or(|at| at.elapsed() > LIMITS_AGE) {
+                                limits_asked = Some(Instant::now());
+                                next_id += 1;
+                                // The answer arrives on the config stream.
+                                let _ = out.send(request(&next_id.to_string(), "server.refreshProviders", json!({"limitsOnly":true}))).await;
+                            }
                             continue
                         }
                         Some(Cmd::Open(thread)) => {

@@ -10,6 +10,7 @@ use std::{
 };
 use t3_overlay::{
     client::{Client, Cmd, Link, Send, State},
+    limits::Account,
     model::{Agent, Decision, Entry, Phase, Question, Request},
     settings::{Colors, Corner, Settings, Theme},
 };
@@ -123,6 +124,7 @@ impl Panel {
             answering: s.answering.clone(),
             stopping: s.stopping.clone(),
             notice: s.notice.clone(),
+            limits: s.limits.clone(),
         };
         drop(s);
 
@@ -246,7 +248,7 @@ impl Panel {
             ui.label(RichText::new(why).color(theme::colors().failed));
         }
         ui.add_space(6.0);
-        ui.label(muted("The overlay can read your threads, reply, answer requests and stop agents. It can't open terminals, read files or change T3 Code's settings."));
+        ui.label(muted("The overlay can read your threads and plan limits, reply, answer requests and stop agents. It can't open terminals, read files or change T3 Code's settings."));
     }
 
     fn connection_line(ui: &mut egui::Ui, view: &State) {
@@ -271,13 +273,65 @@ impl Panel {
         if view.agents.iter().any(|a| a.phase == Phase::Working) {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for agent in &view.agents {
-                if Self::row(ui, agent).clicked() {
-                    client.send(Cmd::Open(Some(agent.id.clone())));
+        if !view.limits.is_empty() {
+            let most = ui.available_height() * 0.4;
+            egui::Panel::bottom("limits").frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
+                ui.add_space(6.0);
+                egui::CollapsingHeader::new(RichText::new("Plan limits").strong()).default_open(true).show_unindented(ui, |ui| {
+                    ScrollArea::vertical().max_height(most).min_scrolled_height(most).show(ui, |ui| Self::limits(ui, &view.limits));
+                });
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                for agent in &view.agents {
+                    if Self::row(ui, agent).clicked() {
+                        client.send(Cmd::Open(Some(agent.id.clone())));
+                    }
                 }
-            }
+            });
         });
+    }
+
+    fn limits(ui: &mut egui::Ui, accounts: &[Account]) {
+        let c = theme::colors();
+        let now = jiff::Timestamp::now().as_millisecond();
+        ui.spacing_mut().interact_size.y = 18.0;
+        for account in accounts {
+            ui.horizontal(|ui| {
+                ui.label(&account.name);
+                if let Some(plan) = &account.plan {
+                    ui.add(egui::Label::new(muted(plan).small()).truncate());
+                }
+            });
+            if let Some(note) = &account.note {
+                ui.label(muted(note).small());
+            }
+            for w in &account.windows {
+                let color = match w.percent() {
+                    0 => c.failed,
+                    _ if w.is_low() => c.attention,
+                    _ => c.finished,
+                };
+                ui.horizontal(|ui| {
+                    let cell = |ui: &mut egui::Ui, width: f32, text: RichText| {
+                        let size = vec2(width, ui.spacing().interact_size.y);
+                        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(width);
+                            ui.add(egui::Label::new(text.small()).truncate());
+                        });
+                    };
+                    cell(ui, 92.0, muted(&w.label));
+                    let bar = (ui.available_width() - 190.0).max(40.0);
+                    let (rect, _) = ui.allocate_exact_size(vec2(bar, 6.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 3, c.line);
+                    let filled = egui::Rect::from_min_size(rect.min, vec2(bar * w.left as f32 / 100.0, 6.0));
+                    ui.painter().rect_filled(filled, 3, color);
+                    cell(ui, 58.0, RichText::new(format!("{}% left", w.percent())).color(if w.is_low() { color } else { c.text }));
+                    cell(ui, 112.0, muted(w.resets(now).unwrap_or_default()));
+                });
+            }
+        }
     }
 
     fn row(ui: &mut egui::Ui, agent: &Agent) -> egui::Response {

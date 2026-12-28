@@ -95,6 +95,16 @@ impl Strip {
                 if parts.is_empty() {
                     parts.push((theme::colors().muted, "No agents working".into()));
                 }
+                let now = jiff::Timestamp::now().as_millisecond();
+                for account in &state.limits {
+                    if let Some(w) = account.running_low(now) {
+                        let label = w.label.to_lowercase();
+                        parts.push(match w.percent() {
+                            0 => (theme::colors().failed, format!("{} {label} limit reached", account.name)),
+                            left => (theme::colors().attention, format!("{} {label} {left}% left", account.name)),
+                        });
+                    }
+                }
             }
             Link::Offline(_) => parts.push((theme::colors().failed, "T3 Code offline".into())),
             Link::Connecting | Link::Pairing => parts.push((theme::colors().muted, "Connecting to T3 Code".into())),

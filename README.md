@@ -4,7 +4,7 @@ An always-on-top window for managing T3 Code agents while you play. It shows whi
 
 It is a normal desktop window. It never reads the game, changes its files or sends it input.
 
-![The agent list, an approval request and the corner strip](docs/preview.png)
+![The agent list with plan limits, an approval request, the theme settings and the corner strip](docs/preview.png)
 
 ## Run it
 
@@ -38,7 +38,11 @@ New requests ignore clicks for half a second, so a click meant for something els
 
 Pick Dark, Light or Custom in Settings. Custom starts from the theme you were using and lets you choose six colors: background, text and four status colors. The overlay mixes the rest from those, and adds contrast where a color would be too close to the background to read.
 
-## Limits
+## Plan limits
+
+Under the agent list, the panel shows how much of each provider plan is left and when it resets, for the providers T3 Code can read. The strip mentions a limit once 20% or less is left. If a provider asks for usage access, allow it in T3 Code.
+
+## Good to know
 
 - It connects to one T3 Code server, directly: this PC, your LAN or Tailscale. Servers reachable only through T3 Connect don't work.
 - Secret and sign-in requests have to be answered in T3 Code.
@@ -53,6 +57,7 @@ Settings are in `%APPDATA%\t3-overlay\settings.json`. The access token in it is 
 
 - `src/client.rs`: pairing, the WebSocket connection and commands
 - `src/model.rs`: turns T3 Code's data into agents, messages and requests
+- `src/limits.rs`: turns provider status into plan limits
 - `src/strip.rs`, `src/panel.rs`: the two windows
 - `src/theme.rs`: colors, and the check that keeps them readable
 - `src/platform.rs`: the Windows-only parts

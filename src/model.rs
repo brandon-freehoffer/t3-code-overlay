@@ -48,15 +48,15 @@ pub fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
-fn millis(v: &Value, key: &str) -> Option<i64> {
+pub(crate) fn millis(v: &Value, key: &str) -> Option<i64> {
     text(v, key)?.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
 
-fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+pub(crate) fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
     v.get(key).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
-fn flag(v: &Value, key: &str) -> bool {
+pub(crate) fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
