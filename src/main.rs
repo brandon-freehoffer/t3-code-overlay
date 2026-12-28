@@ -245,6 +245,9 @@ impl App {
         if let (Some(outer), Some(inner)) = rects {
             settings.panel_pos = Some(outer.min.into());
             settings.panel_size = inner.size().into();
+            // Written with the next save, or when the app closes.
+            let mut stored = self.settings.lock().unwrap();
+            (stored.panel_pos, stored.panel_size) = (settings.panel_pos, settings.panel_size);
         }
         if let Some(hotkey) = &actions.hotkey {
             let old = settings.hotkey.clone();
@@ -287,6 +290,10 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.write();
     }
 
     fn persist_egui_memory(&self) -> bool {
